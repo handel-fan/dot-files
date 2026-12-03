@@ -12,6 +12,7 @@ if status is-interactive
     alias la 'lsd -A'
     alias lla 'lsd -lha'
     alias tree 'lsd --tree'
+    alias fl flowmo
 
     # Enable vi keybindings before configuring other tools.
     fish_vi_key_bindings
@@ -38,3 +39,7 @@ if status is-interactive
     source "$FISH_DIR/funcs.fish"
     remind_every_week_update
 end
+
+# BEGIN edit_work_logs override
+source "/Users/handelmac/.config/fish/functions/edit_work_logs.fish"
+# END edit_work_logs override

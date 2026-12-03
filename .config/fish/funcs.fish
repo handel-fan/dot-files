@@ -223,7 +223,7 @@ function nf
 end
 
 function edr
-    nvim "$HOME/.config/ranger/rc.conf"
+    nvim "$HOME/.config/ranger/rc.conf" "$HOME/.config/ranger/rifle.conf"
 end
 
 function oil
@@ -259,11 +259,14 @@ function swb
     switch_to_bose
 end
 
-function swc
+function switch_to_soundidref
     SwitchAudioSource \
-        -s "Clarett+ 8Pre" \
+        -s "SoundID Reference" \
         -t output
 end
+
+alias aud='auditory_ecstasies'
+alias sws='switch_to_soundidref'
 
 function gsm
     git switch main
@@ -466,10 +469,15 @@ function edit_work_logs
     set -l latest (printf '%s\n' *.md | gsort -V | tail -n 1)
     test -n "$latest"; and nvim "$latest"
 end
+alias edwkl='edit_work_logs'
 
 function ff
     set -l fn (functions --names | fzf)
     if test -n "$fn"
         $fn
     end
+end
+
+function edrr
+    nvim "$HOME/.config/ranger/rifle.conf"
 end

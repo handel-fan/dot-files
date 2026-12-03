@@ -9,13 +9,13 @@ function cubase_blues_ideas --description "Open or create current month's Cubase
     set -l project "$dir/"$year"_"$month".cpr"
     
     if test -f "$project"
-        echo "Existing: $project"
-        open "$project"
-        return
+        echo "Opening existing project: $project"
+        open -a "Cubase 14" "$project"
+        return $status
     end
     
     if not test -f "$template"
-        echo "Template not found: $template" >&2
+        echo "ERROR: Template not found: $template" >&2
         return 1
     end
     
@@ -23,5 +23,8 @@ function cubase_blues_ideas --description "Open or create current month's Cubase
     cp "$template" "$project"; or return 1
     
     echo "Created: $project"
-    open "$project"
+    echo "Select New (1) in Cubase, then save with Cmd+S."
+    
+    open -a "Cubase 14" "$project"
+    return $status
 end

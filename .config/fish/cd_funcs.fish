@@ -86,14 +86,6 @@ function tre
     and source "/tmp/tre_aliases_$USER" 2>/dev/null
 end
 
-function auditory_ecstasies
-    cd "$DROPBOX_DIR/notes/music/auditory_ecstasies"
-end
-
-function aud
-    auditory_ecstasies
-end
-
 function dlf
     dllmfin
 end
@@ -185,3 +177,9 @@ function cd_work_logs
 end
 
 alias wklgs='cd_work_logs'
+
+function edit_performable_edm
+    nvim /Users/handelmac/Library/CloudStorage/Dropbox/notes/music/covers/performable_edm.md
+end
+
+alias ewl='edit_work_logs'

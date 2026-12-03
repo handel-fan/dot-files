@@ -2,6 +2,7 @@
 # VERSION: 3.0
 SETUVAR --export EDITOR:\x1d
 SETUVAR --export RIP_GRAVEYARD:/Users/handelmac/\x2elocal/share/graveyard
+SETUVAR --export TODO_FILE:/Users/handelmac/todo\x2etxt
 SETUVAR --export ZATHURA_PLUGINS_DIR:/opt/homebrew/Cellar/zathura\x2dpdf\x2dpoppler/2026\x2e02\x2e03
 SETUVAR --export --path ZATHURA_PLUGIN_PATH:/opt/homebrew/Cellar/zathura\x2dpdf\x2dpoppler/2026\x2e02\x2e03
 SETUVAR __fish_initialized:4300

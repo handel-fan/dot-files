@@ -14,19 +14,6 @@ return {
 	{ "rcarriga/nvim-notify", enabled = false },
 	{ "nvim-mini/mini.surround", enabled = true },
 	{
-		"nvim-mini/mini.files",
-		enabled = true,
-		keys = {
-			{ "<leader>e", "<cmd>lua MiniFiles.open()<cr>", desc = "Mini Files" },
-			{ "<leader>E", "<cmd>lua MiniFiles.open()<cr>", desc = "Mini Files" },
-		},
-		opts = {
-			options = {
-				permanent_delete = false,
-			},
-		},
-	},
-	{
 		"LazyVim/LazyVim",
 		opts = {
 			colorscheme = "carbonfox",

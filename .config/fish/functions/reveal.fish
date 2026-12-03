@@ -1,19 +1,16 @@
 function reveal
-    set -l paths
-    for file in $argv
-        set -a paths (realpath -- $file)
-    end
-    
+    test (count $argv) -gt 0; or return 1
+
     osascript -e '
-on run argv
-    set selectedFiles to {}
-    repeat with p in argv
-        set end of selectedFiles to (POSIX file p as alias)
-    end repeat
-    tell application "Finder"
-        reveal selectedFiles
-        activate
-    end tell
-end run
-' $paths
+        on run argv
+            set filesToReveal to {}
+            repeat with p in argv
+                set end of filesToReveal to (POSIX file (contents of p)) as alias
+            end repeat
+            tell application "Finder"
+                reveal filesToReveal
+                activate
+            end tell
+        end run
+    ' (realpath -- $argv)
 end
