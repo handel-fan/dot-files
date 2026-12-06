@@ -15,6 +15,6 @@ shift + alt - b : /Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay s
 alt - f : /opt/homebrew/bin/python3 "$HOME/.config/skhd/focus-workspace.py" flowmo >> "$HOME/Library/Logs/skhd-workspace.log" 2>&1
 alt - z : /opt/homebrew/bin/python3 "$HOME/.config/skhd/focus-workspace.py" zennotes >> "$HOME/Library/Logs/skhd-workspace.log" 2>&1
 alt - s : /opt/homebrew/bin/python3 "$HOME/.config/skhd/focus-workspace.py" scratch >> "$HOME/Library/Logs/skhd-workspace.log" 2>&1
-alt - d : /usr/bin/open -a Discord
+alt - d : /opt/homebrew/bin/yabai -m space --focus 4; /usr/bin/open -a Discord
 alt - m : /usr/bin/open -a Music
 alt - 0x32 : /usr/bin/open -na Ghostty --args --title=Shortcuts -e /opt/homebrew/bin/python3 "$HOME/.config/skhd/show-shortcuts.py"
