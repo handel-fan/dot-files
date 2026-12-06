@@ -168,6 +168,8 @@ keybinds clear-defaults=true {
         }
     }
     shared_except "locked" {
+        bind "Alt m" { GoToTab 1; SwitchToMode "normal"; }
+        bind "Alt z" { GoToTab 2; SwitchToMode "normal"; }
         bind "Alt left" { MoveFocusOrTab "left"; }
         bind "Alt down" { MoveFocus "down"; }
         bind "Alt up" { MoveFocus "up"; }
@@ -278,7 +280,7 @@ keybinds clear-defaults=true {
     }
 }
 
-default_layout "top-tabs"
+default_layout "startup-workspace"
 
 // Plugin aliases - can be used to change the implementation of Zellij
 // changing these requires a restart to take effect
