@@ -168,7 +168,7 @@ keybinds clear-defaults=true {
         }
     }
     shared_except "locked" {
-        bind "Alt m" { GoToTab 1; SwitchToMode "normal"; }
+        bind "Alt f" { GoToTab 1; SwitchToMode "normal"; }
         bind "Alt z" { GoToTab 2; SwitchToMode "normal"; }
         bind "Alt left" { MoveFocusOrTab "left"; }
         bind "Alt down" { MoveFocus "down"; }
