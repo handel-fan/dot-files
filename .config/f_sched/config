@@ -1,0 +1,16 @@
+# Required: point to your EXISTING work log, not a directory.
+# Absolute paths or ~/ paths only. No shell expansion besides ~/.
+klog_file = "/Users/handelmac/.config/klog/time.klg"
+klog_bin = "klog"
+# Optional: omit to use ~/.config/f_sched/state.json
+# state_file = "~/.config/f_sched/state.json"
+
+daily_target_minutes = 240
+work_block_minutes = 50
+break_ratio_numerator = 1
+break_ratio_denominator = 5
+lunch_minutes = 45
+start_round_minutes = 10
+start_delay_minutes = 10
+# Optional text to add to each work range.
+# work_summary = "Software"
