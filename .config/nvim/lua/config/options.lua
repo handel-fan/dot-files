@@ -35,7 +35,7 @@ vim.api.nvim_create_autocmd("FileType", {
 	end,
 })
 
--- FORMAT_ON_INSERT_ENTER
+-- FORMAT_ON_INSERT_LEAVE
 vim.api.nvim_create_autocmd("User", {
   pattern = "VeryLazy",
   once = true,
@@ -46,9 +46,9 @@ vim.api.nvim_create_autocmd("User", {
         event = "BufWritePre",
       })
 
-      vim.api.nvim_create_autocmd("InsertEnter", {
+      vim.api.nvim_create_autocmd("InsertLeave", {
         group = "LazyFormat",
-        desc = "Format on entering Insert mode",
+        desc = "Format on leaving Insert mode",
         callback = function(event)
           local buf = event.buf
           local bo = vim.bo[buf]
