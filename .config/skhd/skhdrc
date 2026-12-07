@@ -18,3 +18,4 @@ alt - s : /opt/homebrew/bin/python3 "$HOME/.config/skhd/focus-workspace.py" scra
 alt - d : /opt/homebrew/bin/yabai -m space --focus 4; /usr/bin/open -a Discord
 alt - m : /usr/bin/open -a Music
 alt - 0x32 : /opt/homebrew/bin/python3 "$HOME/.config/skhd/launch-show-shortcuts.py" >> "$HOME/Library/Logs/skhd-shortcuts.log" 2>&1
+alt - g : /opt/homebrew/bin/python3 "$HOME/.config/skhd/focus-oldest-ghostty.py" >> "$HOME/Library/Logs/skhd-ghostty.log" 2>&1

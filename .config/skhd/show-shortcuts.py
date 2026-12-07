@@ -32,6 +32,10 @@ for line in config.read_text().splitlines():
                 description = name
                 break
 
+    elif "focus-oldest-ghostty.py" in command:
+        group = "APPLICATIONS & WORKSPACE"
+        description = "Oldest Ghostty window"
+
     elif "open -a Discord" in command:
         group = "APPLICATIONS & WORKSPACE"
         description = "Discord"
