@@ -34,3 +34,37 @@ vim.api.nvim_create_autocmd("FileType", {
 		vim.opt_local.expandtab = true
 	end,
 })
+
+-- FORMAT_ON_INSERT_ENTER
+vim.api.nvim_create_autocmd("User", {
+  pattern = "VeryLazy",
+  once = true,
+  callback = function()
+    vim.schedule(function()
+      vim.api.nvim_clear_autocmds({
+        group = "LazyFormat",
+        event = "BufWritePre",
+      })
+
+      vim.api.nvim_create_autocmd("InsertEnter", {
+        group = "LazyFormat",
+        desc = "Format on entering Insert mode",
+        callback = function(event)
+          local buf = event.buf
+          local bo = vim.bo[buf]
+
+          if bo.buftype ~= ""
+            or not bo.modifiable
+            or bo.readonly
+            or bo.filetype == "gitcommit"
+            or bo.filetype == "gitrebase"
+            or bo.filetype == "oil" then
+            return
+          end
+
+          LazyVim.format({ buf = buf })
+        end,
+      })
+    end)
+  end,
+})
