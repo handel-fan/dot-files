@@ -3,6 +3,8 @@
 // Mac zellij file
 
 keybinds clear-defaults=true {
+    unbind "Alt Left" "Alt Right"
+
     normal {
         unbind "Ctrl b"
         unbind "Alt o"
