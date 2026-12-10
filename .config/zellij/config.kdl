@@ -3,6 +3,10 @@
 // Mac zellij file
 
 keybinds clear-defaults=true {
+    shared_except "locked" {
+        bind "Alt Shift t" { ToggleTab; SwitchToMode "normal"; }
+    }
+
     unbind "Alt Left" "Alt Right"
 
     normal {

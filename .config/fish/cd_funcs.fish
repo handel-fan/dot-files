@@ -183,3 +183,8 @@ function edit_performable_edm
 end
 
 alias ewl='edit_work_logs'
+
+function edit_flowmo
+    hh
+    nvim flowmodoro_scheduler/src/main.rs
+end
