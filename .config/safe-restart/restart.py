@@ -12,12 +12,33 @@ from pathlib import Path
 HOME = Path.home()
 DATA = HOME / ".local/share/safe-restart"
 STATE = DATA / "state.json"
+STARTUP_SECONDS = 60.0
+STARTUP_DEADLINE = None
+
+class StartupDeadline(RuntimeError):
+    pass
+
+def remaining():
+    return float('inf') if STARTUP_DEADLINE is None else max(0.0, STARTUP_DEADLINE - time.monotonic())
+
+def bounded(seconds):
+    available = min(seconds, remaining())
+    if available <= 0:
+        raise StartupDeadline('Global 60-second startup deadline reached')
+    return available
+
+def poll_sleep(seconds):
+    time.sleep(min(seconds, remaining()))
+
+def retry_note(label, exc):
+    print('RETRY:', label, str(exc), 'remaining:', round(remaining(), 1), flush=True)
+
 
 def run(*args, check=True):
-    return subprocess.run(
-        args, text=True, capture_output=True,
-        check=check, timeout=30
-    ).stdout.strip()
+    result = subprocess.run(args, text=True, capture_output=True, check=False, timeout=bounded(30))
+    if check and result.returncode:
+        raise RuntimeError(f'{args[0]} exited {result.returncode}: {result.stderr.strip() or result.stdout.strip()}')
+    return result.stdout.strip()
 
 def boot():
     return run("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
@@ -26,7 +47,8 @@ def apps():
     return run("/usr/bin/lsappinfo", "list")
 
 def running(bundle):
-    return f"bundleID=\"{bundle}\"" in apps()
+    return any(x.casefold() == bundle.casefold()
+               for x in re.findall(r'bundleID="([^"\n]+)"', apps()))
 
 def desktop(number, app):
     try:
@@ -60,7 +82,7 @@ def cubase_check(*, focus=False):
 def sessions():
     p = subprocess.run(
         ["zellij", "list-sessions"],
-        capture_output=True, text=True, timeout=15
+        capture_output=True, text=True, timeout=bounded(15)
     )
     output = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", p.stdout)
     result = []
@@ -169,7 +191,7 @@ def terminate_outside(group, original):
     raise RuntimeError('Outside-Zellij Neovim did not exit; restart blocked')
 
 
-def check_nvim(active, *, focus=False, cleanup=False):
+def check_nvim(active, *, focus=False, cleanup=False, shell_cwds=None):
     rows = process_snapshot()
     editors = {p for p, row in rows.items()
                if row[0] == os.getuid() and Path(row[3]).name == 'nvim'}
@@ -227,6 +249,9 @@ def check_nvim(active, *, focus=False, cleanup=False):
                   f'({key[0]} / {live[key]["tab_name"]} / terminal_{key[1]})')
             if buffers:
                 dirty.append((key, pid, buffers))
+            elif shell_cwds is not None:
+                # The editor's cwd is not necessarily the parent shell's cwd.
+                capture_editor_shell(key, pid, rows, live, shell_cwds)
         unknown.extend(sorted(group - covered))
 
     if cleanup:
@@ -310,16 +335,18 @@ def chrome_profiles():
 
 
 def wait_for(test, seconds=30):
-    deadline = time.monotonic() + seconds
-    while True:
+    deadline = time.monotonic() + min(seconds, remaining())
+    while time.monotonic() < deadline:
         try:
             if test():
                 return True
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-            pass
-        if time.monotonic() >= deadline:
+        except StartupDeadline:
             return False
-        time.sleep(1)
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            if STARTUP_DEADLINE is not None:
+                retry_note('readiness probe', exc)
+        time.sleep(max(0, min(1, deadline - time.monotonic(), remaining())))
+    return False
 
 
 # BEGIN timestamped Zellij session names
@@ -345,7 +372,7 @@ def choose_restart_names(state):
             raise RuntimeError("No unused short session name; restart blocked")
         # Ask the local CLI to validate the exact name without creating a session.
         probe = subprocess.run([ZELLIJ, "--session", new, "action", "list-clients"],
-                               capture_output=True, text=True, timeout=15)
+                               capture_output=True, text=True, timeout=bounded(15))
         if "invalid value" in probe.stderr.lower() or "session name must" in probe.stderr.lower():
             raise RuntimeError("Zellij rejected short name: " + new)
         names[old] = new
@@ -375,21 +402,303 @@ def assign_saved_names(state):
         if not (destination / "session-layout.kdl").is_file():
             raise RuntimeError("Saved session not found under either name: " + old)
         state["sessions"][state["sessions"].index(old)] = new
+        for field in ('shell_cwds', 'expected_tabs'):
+            values = state.get(field, {})
+            if old in values:
+                values[new] = values.pop(old)
         write_state(state)
         print("Saved session renamed after reboot:", old, "->", new, flush=True)
 
 # END timestamped Zellij session names
 
+
+# BEGIN desktop readiness coordination
+GHOST = "com.mitchellh.ghostty"
+CHROME = "com.google.chrome"
+SCHEMA = 3
+CHROME_APP_PREFIX = "com.google.chrome.app."
+YABAI = "/opt/homebrew/bin/yabai"
+WHITELIST = HOME / '.config/safe-restart/desktop-whitelist.json'
+DEFAULT_WHITELIST = [GHOST, CHROME, 'com.sonarworks.soundid.reference.systemwide',
+                     'com.robinlu.mac.Tooth-Fairy', 'net.briankendall.QuietYou']
+
+def whitelist():
+    values = json.loads(WHITELIST.read_text())
+    if not isinstance(values, list) or not all(isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+', v) for v in values):
+        raise RuntimeError('Invalid desktop whitelist: ' + str(WHITELIST))
+    ids = {v.casefold(): v for v in values}
+    if not {GHOST, CHROME} <= set(ids):
+        raise RuntimeError('Ghostty and Chrome must remain in desktop whitelist')
+    if any(k.startswith(CHROME_APP_PREFIX) for k in ids):
+        raise RuntimeError('Chrome web app shims are not supported as independent startup applications')
+    return list(ids.values())
+
+INVENTORY_JS = r'''
+ObjC.import('AppKit');
+var all = $.NSWorkspace.sharedWorkspace.runningApplications;
+var result = [];
+for (var i = 0; i < Number(all.count); i++) {
+    var app = all.objectAtIndex(i);
+    var id = ObjC.unwrap(app.bundleIdentifier);
+    if (typeof id === 'string' && id.length) {
+        result.push({bundle: id, pid: Number(app.processIdentifier),
+                     policy: Number(app.activationPolicy),
+                     ready: Boolean(app.isFinishedLaunching)});
+    }
+}
+JSON.stringify(result);
+'''
+
+
+def inventory():
+    result = json.loads(run('/usr/bin/osascript', '-l', 'JavaScript', '-e', INVENTORY_JS))
+    if not isinstance(result, list) or not any(a['bundle'].casefold() == 'com.apple.finder' and a['ready'] for a in result):
+        raise RuntimeError('Incomplete GUI application inventory')
+    return result
+
+
+
+
+def capture_editor_shell(key, pid, rows, live, result):
+    session, pane_id = key
+    pane = live[key]
+    name = pane['tab_name']
+    if name in WORK_COMMANDS:
+        return
+    ancestor = rows[pid][1]
+    seen = set()
+    shell = None
+    while ancestor in rows and ancestor > 1 and ancestor not in seen:
+        seen.add(ancestor)
+        row = rows[ancestor]
+        basename = Path(row[3]).name.lstrip('-')
+        if basename == 'zellij':
+            break
+        if basename == 'fish':
+            shell = ancestor
+        ancestor = row[1]
+    else:
+        raise RuntimeError('Cannot trace editor to Zellij server: ' + name)
+    if shell is None:
+        return  # standalone editor, not an ordinary Fish pane
+    matches = [p for (s, _), p in live.items() if s == session and p['tab_name'] == name]
+    if len(matches) != 1 or pane.get('is_floating'):
+        raise RuntimeError('Cannot safely preserve editor parent shell in multi-pane tab: ' + name)
+    data = run('/usr/sbin/lsof', '-a', '-p', str(shell), '-d', 'cwd', '-Fn')
+    paths = [line[1:] for line in data.splitlines() if line.startswith('n/')]
+    if len(paths) != 1 or not Path(paths[0]).is_dir():
+        raise RuntimeError('Cannot determine parent Fish cwd: ' + name)
+    by_tab = result.setdefault(session, {})
+    if name in by_tab and by_tab[name] != paths[0]:
+        raise RuntimeError('Conflicting parent shell directories: ' + name)
+    by_tab[name] = paths[0]
+    print('Preserving shell:', session, name, paths[0], flush=True)
+
+def restore_shell_tabs(text, overrides):
+    fixed = []
+    for name, cwd in overrides.items():
+        # Generated Zellij 0.45 layout, single normal terminal pane only.
+        tab = re.compile(r'(?ms)^    tab name=' + re.escape(json.dumps(name)) + r'[^\n]*\{\n.*?^    \}')
+        matches = list(tab.finditer(text))
+        if len(matches) != 1:
+            raise RuntimeError('Cannot uniquely identify saved shell tab: ' + name)
+        block = matches[0].group(0)
+        candidates = list(re.finditer(r'(?m)^        pane\b[^\n]*', block))
+        terminals = [m for m in candidates if not re.match(r'^        pane\s+size=1\s+borderless=true\s*\{\s*$', m.group(0))]
+        if len(terminals) != 1:
+            raise RuntimeError('Cannot safely repair saved shell tab: ' + name)
+        m = terminals[0]
+        end = m.end()
+        if m.group(0).rstrip().endswith('{'):
+            close = re.search(r'(?m)^        \}', block[end:])
+            if close is None:
+                raise RuntimeError('Unterminated saved shell pane: ' + name)
+            end += close.end()
+        # Preserve scrollback contents if present, and focus. Use an ordinary shell pane.
+        contents = re.search(r'\bcontents_file="(?:[^"\\]|\\.)*"', m.group(0))
+        focus = ' focus=true' if re.search(r'\bfocus=true\b', m.group(0)) else ''
+        line = '        pane cwd=' + json.dumps(cwd, ensure_ascii=False) + focus
+        if contents:
+            line += ' ' + contents.group(0)
+        changed = block[:m.start()] + line + block[end:]
+        text = text[:matches[0].start()] + changed + text[matches[0].end():]
+        fixed.append(name + ': original Fish cwd restored')
+    return text, fixed
+
+
+def is_chrome_app(bundle):
+    return bundle.casefold().startswith(CHROME_APP_PREFIX)
+
+
+def quit_matching(predicate, reason):
+    # Use actual case-preserved identifiers. Never force quit. One failed
+    # application must not prevent checking or closing all the other exclusions.
+    errors = []
+    for bundle in sorted({a['bundle'] for a in inventory() if predicate(a['bundle'].casefold())}):
+        try:
+            if running(bundle):
+                print('Quitting ' + reason + ':', bundle, flush=True)
+                run('/usr/bin/osascript', '-e', 'tell application id ' + json.dumps(bundle) + ' to quit')
+                if not wait_for(lambda: not running(bundle), 20):
+                    raise RuntimeError('Application did not quit: ' + bundle)
+        except Exception as exc:
+            errors.append(bundle + ': ' + str(exc))
+    remaining = [a['bundle'] for a in inventory() if predicate(a['bundle'].casefold())]
+    if remaining:
+        errors.append('Applications still running: ' + ', '.join(remaining))
+    if errors:
+        raise RuntimeError('; '.join(errors))
+
+
+def app_plan(state):
+    return [b for b in state['desktop_apps'] if b.casefold() not in {CHROME, GHOST, 'com.apple.finder'}]
+
+
+def all_windows():
+    return json.loads(run(YABAI, '-m', 'query', '--windows'))
+
+
+def ready_app(bundle):
+    return any(a['bundle'].casefold() == bundle.casefold() and a['ready'] for a in inventory())
+
+
+def launch_allowed_app(bundle):
+    # Native login items can race explicit open requests. Recheck actual readiness.
+    deadline = time.monotonic() + min(60, remaining())
+    next_launch = 0.0
+    last = 'not observed'
+    while time.monotonic() < deadline:
+        try:
+            if ready_app(bundle):
+                print('Application ready:', bundle, flush=True)
+                return True
+            if not running(bundle) and time.monotonic() >= next_launch:
+                next_launch = time.monotonic() + 5
+                print('Launching whitelisted app:', bundle, flush=True)
+                run('/usr/bin/open', '-g', '-b', bundle)
+            last = 'application not yet finished launching'
+        except Exception as exc:
+            last = str(exc)
+            retry_note(bundle, exc)
+        poll_sleep(1)
+    raise RuntimeError('Application not ready: ' + bundle + '; last observation: ' + last)
+
+
+def stable_desktop(state, seconds=60, quiet=3):
+    required = {b.casefold() for b in state['desktop_apps']}
+    deadline = time.monotonic() + min(seconds, remaining())
+    last = None
+    since = time.monotonic()
+    detail = 'no inventory yet'
+    while time.monotonic() < deadline:
+        try:
+            items = inventory()
+            selected = [a for a in items if a['bundle'].casefold() in required]
+            pids = {a['pid'] for a in selected}
+            signature = (tuple(sorted((a['bundle'].casefold(), a['pid'], a['ready']) for a in selected)),
+                         tuple(sorted((w['id'], w['pid'], w.get('space'), w.get('is-visible')) for w in all_windows() if w['pid'] in pids)))
+            missing = required - {a['bundle'].casefold() for a in selected if a['ready']}
+            detail = 'missing/unready: ' + ', '.join(sorted(missing))
+            if missing or signature != last:
+                since = time.monotonic()
+                last = signature
+            elif time.monotonic() - since >= quiet:
+                print('Whitelisted desktop apps ready; quiet period passed', flush=True)
+                return
+        except Exception as exc:
+            last = None
+            detail = str(exc)
+            retry_note('desktop settling', exc)
+        poll_sleep(0.5)
+    raise RuntimeError('Whitelisted desktop did not settle; ' + detail)
+
+def verify_tabs(session, expected):
+    actual = [t['name'] for t in sorted(json.loads(action(session, 'list-tabs', '--json')),
+                                         key=lambda t: t['position'])]
+    if actual != expected:
+        raise RuntimeError('Restored tabs differ in ' + session + ': ' + repr(actual) + ' expected ' + repr(expected))
+
+
+def focus_workspace(state):
+    restored = state.get('restored_sessions', [])
+    if not restored:
+        raise RuntimeError('No verified Zellij workspace to focus')
+    session = restored[0]
+    deadline = time.monotonic() + min(60, remaining())
+    consecutive = 0
+    last_id = None
+    detail = 'no window observed'
+    while time.monotonic() < deadline:
+        try:
+            matches = [w for w in all_windows() if w['app'] == 'Ghostty' and session in w.get('title', '')]
+            if len(matches) != 1:
+                raise RuntimeError('Expected one Ghostty workspace window; found ' + str(len(matches)))
+            w = matches[0]
+            wid = w['id']
+            if wid != last_id:
+                consecutive = 0
+                last_id = wid
+            if w['space'] != 2:
+                consecutive = 0
+                run(YABAI, '-m', 'window', str(wid), '--space', '2')
+            else:
+                space = json.loads(run(YABAI, '-m', 'query', '--spaces', '--space'))
+                if space['index'] != 2:
+                    consecutive = 0
+                    run(YABAI, '-m', 'space', '--focus', '2')
+                current = json.loads(run(YABAI, '-m', 'query', '--windows', '--window'))
+                if current['id'] == wid and current['space'] == 2 and current['has-focus']:
+                    consecutive += 1
+                    if consecutive >= 3:
+                        print('Final Ghostty focus verified:', wid, flush=True)
+                        return
+                else:
+                    consecutive = 0
+                    run(YABAI, '-m', 'window', '--focus', str(wid))
+            detail = 'window ' + str(wid) + ' not yet stably focused'
+        except Exception as exc:
+            consecutive = 0
+            detail = str(exc)
+            retry_note('Ghostty focus', exc)
+        poll_sleep(0.5)
+    raise RuntimeError('Could not verify final Ghostty focus: ' + detail)
+
+
+def signal_startup(ok, warnings=None):
+    sound = 'Glass' if ok else 'Basso'
+    title = ('Startup ready with warnings' if warnings else 'Startup complete') if ok else 'Startup finished with errors'
+    message = ('OK - Workspace ready; Chrome contents unverified. See startup.log.' if warnings else 'OK - Workspace ready') if ok else 'Startup finished; see startup.log for incomplete checks.'
+    print('SIGNAL:', title, flush=True)
+    from concurrent.futures import ThreadPoolExecutor
+    commands = [('/usr/bin/afplay', '/System/Library/Sounds/' + sound + '.aiff'),
+                ('/usr/bin/osascript', '-e', 'display notification ' + json.dumps(message) + ' with title ' + json.dumps(title))]
+    def emit(args):
+        try:
+            p = subprocess.run(args, capture_output=True, text=True, timeout=4)
+            if p.returncode:
+                raise RuntimeError(p.stderr.strip() or p.stdout.strip())
+            print('Signal command succeeded:', args[0], flush=True)
+        except Exception as exc:
+            print('Completion signal unavailable:', args[0], exc, flush=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(emit, commands))
+
+# END desktop readiness coordination
+
 def prepare():
+    compatibility_check()
     active = preflight(focus=True)
+    if len(active) > 1:
+        raise RuntimeError('Multiple Zellij sessions; single Ghostty restoration is ambiguous')
     previous = json.loads(STATE.read_text()) if STATE.exists() else {}
     current_boot = boot()
-    chrome = running("com.google.Chrome")
-    ghostty = running("com.mitchellh.ghostty")
+    desktop_apps = whitelist()
+    chrome = running(CHROME)
+    ghostty = True  # Always start the requested primary workspace after a managed restart.
     profiles, chrome_windows = capture_chrome() if chrome else ([], [])
     # If a previous preparation quit Chrome but the restart was canceled,
     # keep that snapshot instead of silently discarding it.
-    if not chrome and previous.get("boot") == current_boot and previous.get("chrome"):
+    if not chrome and previous.get("schema") == SCHEMA and previous.get("boot") == current_boot and previous.get("chrome"):
         if "chrome_profiles" not in previous or "chrome_window_signatures" not in previous:
             raise RuntimeError("Previous Chrome snapshot has no profile list; reopen Chrome before retrying")
         chrome = True
@@ -397,25 +706,45 @@ def prepare():
         chrome_windows = previous["chrome_window_signatures"]
 
     cubase_check(focus=True)
-    check_nvim(active, focus=True, cleanup=True)
+    shell_cwds = {}
+    check_nvim(active, focus=True, cleanup=True, shell_cwds=shell_cwds)
+    expected_tabs = {}
+    for session in active:
+        expected_tabs[session] = [t['name'] for t in sorted(
+            json.loads(action(session, 'list-tabs', '--json')), key=lambda t: t['position'])]
 
     for session in active:
         print("Saving Zellij session:", session, flush=True)
         action(session, "save-session")
+        # Validate the exact cached layout before reboot; do not edit the active cache.
+        layout = (ZCACHE / session / 'session-layout.kdl').read_text()
+        normalized, _ = normalize_layout_text(layout)
+        restore_shell_tabs(normalized, shell_cwds.get(session, {}))
 
-    state = {"boot": current_boot, "chrome": chrome,
+    state = {"schema": SCHEMA, "prepared": False, "boot": current_boot, "chrome": True,
              "chrome_profiles": profiles, "chrome_window_signatures": chrome_windows,
              "ghostty": ghostty,
-             "sessions": active, "apps_restored": False}
+             "sessions": active, "apps_restored": False,
+             "desktop_apps": desktop_apps, "shell_cwds": shell_cwds,
+             "expected_tabs": expected_tabs, "desktop_verified": False}
     choose_restart_names(state)
     write_state(state)
     print("Saved restart state:", state, flush=True)
+    # Gracefully stop Chrome and its running shims for Chrome session capture.
+    # All other apps are handled by macOS shutdown; never quit unknown utilities.
+    quit_matching(is_chrome_app, 'Chrome web app')
     if running("com.google.Chrome"):
         print("Quitting Chrome gracefully", flush=True)
         run("/usr/bin/osascript", "-e", 'tell application id "com.google.Chrome" to quit')
         if not wait_for(lambda: not running("com.google.Chrome"), 30):
             raise RuntimeError("Chrome did not quit")
-    print("READY TO RESTART", flush=True)
+    remaining = [a['bundle'] for a in inventory()
+                 if a['bundle'].casefold() == CHROME or is_chrome_app(a['bundle'])]
+    if remaining:
+        raise RuntimeError('Apps relaunched during preparation; restart blocked: ' + ', '.join(remaining))
+    state["prepared"] = True
+    write_state(state)
+    print("READY TO RESTART - uncheck Reopen windows when logging back in in the native restart dialog", flush=True)
 
 
 # BEGIN native Chrome restart integration
@@ -429,7 +758,7 @@ def chrome_window_signatures():
         w => ({mode: w.mode(), urls: w.tabs().map(t => t.url())})
     ))"""
     p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", code],
-                       capture_output=True, text=True, timeout=15)
+                       capture_output=True, text=True, timeout=bounded(15))
     if p.returncode:
         raise RuntimeError("Chrome window inspection failed (Apple Events permission or availability)")
     items = json.loads(p.stdout)
@@ -463,6 +792,8 @@ def set_chrome_restart_flag(wanted):
         raise RuntimeError("Chrome already running; refusing to edit Local State")
     data = json.loads(CHROME_STATE.read_text())
     profile = data["profile"]
+    if not isinstance(profile, dict) or not isinstance(profile.get("info_cache"), dict) or not isinstance(data.get("was", {}), dict):
+        raise RuntimeError("Unsupported Chrome Local State schema")
     if any(p not in profile.get("info_cache", {}) for p in wanted):
         raise RuntimeError("A saved Chrome profile is no longer present")
     backup = DATA / "chrome-native-backups"
@@ -497,44 +828,50 @@ def chrome_window_difference(expected, actual):
 
 
 def restore_chrome(state):
-    if not state.get("chrome"):
-        return True
-    if "chrome_window_signatures" not in state:
-        print("Legacy Chrome snapshot: exact verification unavailable; no session files changed", flush=True)
-        return False
-    wanted = state["chrome_profiles"]
-    expected = state["chrome_window_signatures"]
-    print("Chrome profiles to restore:", wanted, "expected tab counts:", [w[0] for w in expected], flush=True)
-    if not running("com.google.Chrome"):
+    wanted = state.get('chrome_profiles', [])
+    expected = state.get('chrome_window_signatures', [])
+    if not running(CHROME):
         if expected:
-            set_chrome_restart_flag(wanted)
-            # Native mechanism verified independently; request background launch.
-            run("/usr/bin/open", "-g", "-a", "Google Chrome", "--args", "--restore-last-session")
+            try:
+                set_chrome_restart_flag(wanted)
+            except Exception as exc:
+                print('Chrome native flag unavailable; trying documented CLI:', exc, flush=True)
+            try:
+                run('/usr/bin/open', '-g', '-a', 'Google Chrome', '--args', '--restore-last-session')
+            except Exception as exc:
+                retry_note('Chrome open', exc)
         else:
-            # Chrome was open with no normal windows (e.g. profile picker).
-            run("/usr/bin/open", "-g", "-a", "Google Chrome")
-    if not wait_for(lambda: running("com.google.Chrome"), 30):
-        raise RuntimeError("Chrome failed to launch")
+            run('/usr/bin/open', '-g', '-a', 'Google Chrome')
+    if not wait_for(lambda: ready_app(CHROME), 60):
+        raise RuntimeError('Chrome failed to launch')
     if not expected:
-        return True
-    deadline = time.monotonic() + 60
+        return {'ready': True, 'exact': None, 'warning': None}
+    deadline = time.monotonic() + min(60, remaining())
+    last = None
+    detail = 'No readable Chrome window snapshot'
     while True:
         try:
             actual = chrome_window_signatures()
             active = chrome_profiles()
-            flag = json.loads(CHROME_STATE.read_text()).get("was", {}).get("restarted", False)
             missing, extra = chrome_window_difference(expected, actual)
-            print("Chrome verification: profiles", active, "missing windows", missing,
-                  "additional windows", extra, "restart flag", flag, flush=True)
-            if not missing and set(wanted) <= set(active) and not flag:
-                print("Chrome restored: all original window contents verified; extra windows retained", flush=True)
-                return True
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
-            print("Chrome verification unavailable:", exc, flush=True)
+            profile_ok = set(wanted) <= set(active)
+            # Redirects change exact URL signatures; distinguish this from missing windows.
+            want_counts = sorted((w[0] for w in expected), reverse=True)
+            have_counts = sorted((w[0] for w in actual), reverse=True)
+            structural = profile_ok and len(have_counts) >= len(want_counts) and all(h >= w for h,w in zip(have_counts,want_counts))
+            detail = 'expected tab counts=' + repr(want_counts) + ' actual=' + repr(have_counts) + ' profiles=' + repr(active)
+            print('Chrome readiness:', detail, 'exact missing:', missing, flush=True)
+            if profile_ok and not missing:
+                return {'ready': True, 'exact': True, 'warning': None}
+            if structural and last == have_counts:
+                return {'ready': True, 'exact': False, 'warning': 'Chrome window/tab counts restored; exact URL contents unverified'}
+            last = have_counts if structural else None
+        except Exception as exc:
+            detail = str(exc)
+            last = None
         if time.monotonic() >= deadline:
-            print("Chrome restoration not verified; no running windows will be closed", flush=True)
-            return False
-        time.sleep(3)
+            return {'ready': False, 'exact': False, 'warning': 'Chrome window restoration incomplete or unverifiable: ' + detail}
+        poll_sleep(2)
 
 # END native Chrome restart integration
 
@@ -577,7 +914,7 @@ def normalize_layout_text(text):
     return result, fixed
 
 
-def repair_saved_layout(session):
+def repair_saved_layout(session, shell_cwds=None):
     if Path(session).name != session or session in (".", ".."):
         raise RuntimeError("Unexpected session name")
     path = ZCACHE / session / "session-layout.kdl"
@@ -586,6 +923,8 @@ def repair_saved_layout(session):
         return
     before = path.read_text()
     after, fixed = normalize_layout_text(before)
+    after, shell_notes = restore_shell_tabs(after, shell_cwds or {})
+    fixed.extend(shell_notes)
     if after != before:
         import shutil
         backup = DATA / "layout-backups" / session
@@ -607,21 +946,57 @@ def connected(session):
     return any(re.match(r"^\s*\d+\s+", line) for line in output.splitlines())
 
 
-def launch_workspace(session):
+def ghostty_new_window(command):
+    # Ghostty 1.3+ public AppleScript interface. No simulated keystrokes or shell injection.
+    script = r'''on run argv
+        tell application "Ghostty"
+            set cfg to new surface configuration
+            set command of cfg to item 1 of argv
+            set initial working directory of cfg to item 2 of argv
+            set wait after command of cfg to false
+            set win to new window with configuration cfg
+        end tell
+    end run'''
+    run('/usr/bin/osascript', '-e', script, command, str(HOME))
+
+
+def launch_workspace(session, shell_cwds=None):
     if connected(session):
         print("Zellij already attached:", session, flush=True)
-        return
+        return []
+    warnings = []
     if session not in sessions():
-        repair_saved_layout(session)
-    # A dedicated Ghostty instance guarantees a terminal starts even if macOS
-    # already opened Ghostty without executing its Fish prompt hook.
+        try:
+            repair_saved_layout(session, shell_cwds)
+        except Exception as exc:
+            # Never sacrifice the workspace because an optional layout repair failed.
+            warnings.append('Layout repair failed: ' + str(exc))
     import shlex
-    cmd = "exec " + shlex.join([ZELLIJ, "attach", "--create", session])
-    run("/usr/bin/open", "-na", "Ghostty", "--args", "-e", FISH, "-lc", cmd)
-    if not wait_for(lambda: connected(session), 60):
-        raise RuntimeError("Zellij did not acquire a client: " + session)
-    print("Zellij client verified:", session, flush=True)
-
+    cmd = "exec " + shlex.join(["/usr/bin/env", "-u", "ZELLIJ", "-u", "ZELLIJ_SESSION_NAME", "-u", "ZELLIJ_PANE_ID", ZELLIJ, "attach", "--create", session])
+    already_running = running(GHOST)
+    try:
+        if already_running:
+            ghostty_new_window(shlex.join([FISH, '-lc', cmd]))
+        else:
+            run('/usr/bin/open', '-a', 'Ghostty', '--args', '-e', FISH, '-lc', cmd)
+    except Exception as exc:
+        print('Single-instance Ghostty launch failed:', exc, flush=True)
+    ready = wait_for(lambda: connected(session), 12)
+    if not ready and not already_running and running(GHOST):
+        try:
+            ghostty_new_window(shlex.join([FISH, '-lc', cmd]))
+        except Exception as exc:
+            print('Existing-instance retry failed:', exc, flush=True)
+        ready = wait_for(lambda: connected(session), 12)
+    if not ready:
+        # Last resort: the previously working launch path. Availability beats duplication.
+        warnings.append('Single-instance Ghostty launch unverified; using dedicated instance')
+        print(warnings[-1], flush=True)
+        run('/usr/bin/open', '-na', 'Ghostty', '--args', '-e', FISH, '-lc', cmd)
+        if not wait_for(lambda: connected(session), 60):
+            raise RuntimeError('Zellij did not acquire a client: ' + session)
+    print('Zellij client verified:', session, flush=True)
+    return warnings
 
 def resume_commands(session):
     # Zellij owns ordinary pane resurrection. Only resume mandatory workspace panes.
@@ -654,54 +1029,136 @@ def resume_commands(session):
         raise RuntimeError("Workspace tab order differs from flowmo, zennotes")
 
 
-def restore_apps():
-    # One restoration process at a time; state is retained on any failed step.
-    with (DATA / "restore-run.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not STATE.exists():
-            return
-        state = json.loads(STATE.read_text())
-        if state["boot"] == boot():
-            print("No restart has occurred since preparation", flush=True)
-            return
-        if state.get("apps_restored") and not state.get("sessions"):
-            print("Already restored", flush=True)
-            return
-        state["apps_restored"] = False
-        write_state(state)
-        errors = []
-        try:
-            chrome_ok = restore_chrome(state)
-        except Exception as exc:
-            chrome_ok = False
-            errors.append("Chrome: " + str(exc))
-        state["chrome_verified"] = chrome_ok
-        write_state(state)
+def restore_workspace(state):
+    warnings = []
+    try:
         assign_saved_names(state)
-        pending = list(state.get("sessions", []))
-        if not pending and state.get("ghostty") and not state.get("ghostty_verified"):
-            pending = [restart_session_name()]
-            state["sessions"] = pending.copy()
-            write_state(state)
-        for session in pending:
-            try:
-                launch_workspace(session)
-                resume_commands(session)
-                state["sessions"].remove(session)
-                state["restored_sessions"] = list(dict.fromkeys(state.get("restored_sessions", []) + [session]))
-                write_state(state)
-            except Exception as exc:
-                errors.append("Zellij " + session + ": " + str(exc))
-        state["ghostty_verified"] = not state.get("sessions") and (
-            not state.get("ghostty") or running("com.mitchellh.ghostty"))
-        state["apps_restored"] = bool(chrome_ok and state["ghostty_verified"] and not errors)
+    except Exception as exc:
+        warnings.append('Session naming: ' + str(exc))
+    pending = list(state.get('sessions', []))
+    if not pending:
+        used = set(sessions()) | ({p.name for p in ZCACHE.iterdir()} if ZCACHE.exists() else set())
+        base = restart_session_name()
+        pending = [next(base + suffix for suffix in [''] + list('abcdefghijklmnopqrstuvwxyz') if base + suffix not in used)]
+        state['sessions'] = pending.copy()
         write_state(state)
-        print("Restoration result:", state, flush=True)
-        for error in errors:
-            print("RESTORE FAILED:", error, flush=True)
-        if errors or (not chrome_ok and "chrome_profiles" in state):
-            raise RuntimeError("Restoration incomplete; pending state retained")
+    for session in pending:
+        try:
+            warnings.extend(launch_workspace(session, state.get('shell_cwds', {}).get(session, {})))
+            resume_commands(session)
+            expected = state.get('expected_tabs', {}).get(session)
+            if expected is not None:
+                verify_tabs(session, expected)
+            elif not set(WORK_COMMANDS) <= set(action(session, 'query-tab-names').splitlines()):
+                raise RuntimeError('New workspace missing mandatory tabs')
+            state['sessions'].remove(session)
+            state['restored_sessions'] = list(dict.fromkeys(state.get('restored_sessions', []) + [session]))
+            write_state(state)
+        except Exception as exc:
+            warnings.append('Zellij ' + session + ': ' + str(exc))
+    state['ghostty_verified'] = bool(state.get('restored_sessions')) and not state.get('sessions') and running(GHOST)
+    if not state['ghostty_verified']:
+        warnings.append('Zellij workspace not fully verified')
+    return warnings
 
+
+def execute_independent(jobs):
+    # All jobs are submitted before waiting for any one result. Each uses bounded
+    # subprocess calls and polling. No worker awaits or starts another worker.
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    def execute(label, fn):
+        print('START:', label, flush=True)
+        try:
+            result = fn()
+            print('END:', label, flush=True)
+            return result, None
+        except Exception as exc:
+            print('FAILED:', label, exc, flush=True)
+            return None, label + ': ' + str(exc)
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        pending = {pool.submit(execute, name, fn): name for name, fn in jobs.items()}
+        results = {}
+        for f in as_completed(pending):
+            name = pending[f]
+            results[name] = f.result()
+            print('WORKER RESULT:', name, repr(results[name]), flush=True)
+        return results
+
+
+def coordinate(state):
+    errors, warnings = [], []
+    jobs = {'Ghostty/Zellij': lambda: restore_workspace(state), 'Chrome': lambda: restore_chrome(state)}
+    for bundle in app_plan(state):
+        jobs[bundle] = lambda b=bundle: launch_allowed_app(b)
+    results = execute_independent(jobs)
+    for name, (_, error) in results.items():
+        if error:
+            errors.append(error)
+    chrome, _ = results['Chrome']
+    state['chrome_ready'] = bool(chrome and chrome['ready'])
+    state['chrome_verified'] = bool(chrome and chrome['exact'] is True)
+    state['chrome_exact_verified'] = chrome['exact'] if chrome else False
+    if chrome and chrome.get('warning'):
+        (warnings if chrome['ready'] else errors).append(chrome['warning'])
+    if not state['chrome_ready'] and not any(e.startswith('Chrome') for e in errors):
+        errors.append('Chrome not ready')
+    errors.extend(results['Ghostty/Zellij'][0] or [])
+    if not state.get('ghostty_verified') and not any('Zellij' in e for e in errors):
+        errors.append('Ghostty/Zellij not ready')
+    # Never skip focus or the signal because another application failed.
+    print('CHECK: Final workspace connection; remaining:', round(remaining(), 1), flush=True)
+    try:
+        def final_workspace_ready():
+            return sum(a['bundle'].casefold() == GHOST for a in inventory()) == 1 and all(connected(session) for session in state.get('restored_sessions', []))
+        if not wait_for(final_workspace_ready, 10):
+            errors.append('Expected one Ghostty process and connected Zellij clients')
+    except Exception as exc:
+        errors.append('Final workspace verification: ' + str(exc))
+    print('CHECK: Desktop settling; remaining:', round(remaining(), 1), flush=True)
+    try:
+        stable_desktop(state)
+        state['desktop_verified'] = True
+    except Exception as exc:
+        state['desktop_verified'] = False
+        errors.append('Desktop settling: ' + str(exc))
+    print('CHECK: Final Ghostty focus; remaining:', round(remaining(), 1), flush=True)
+    try:
+        focus_workspace(state)
+        state['focus_verified'] = True
+    except Exception as exc:
+        state['focus_verified'] = False
+        errors.append('Ghostty focus: ' + str(exc))
+    state['restore_errors'] = errors
+    state['restore_warnings'] = warnings
+    state['apps_restored'] = not errors
+    state['startup_finished'] = True
+    write_state(state)
+    for item in errors:
+        print('RESTORE FAILED:', item, flush=True)
+    for item in warnings:
+        print('RESTORE WARNING:', item, flush=True)
+    return not errors, warnings
+
+
+def restore_apps():
+    with (DATA / 'restore-run.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not STATE.exists():
+            return None
+        state = json.loads(STATE.read_text())
+        if state.get('schema') != SCHEMA:
+            print('Old snapshot retained; use safe_restart for a fresh snapshot.', flush=True)
+            return None
+        current_boot = boot()
+        if not state.get('prepared') or state['boot'] == current_boot or state.get('attempted_boot'):
+            print('No pending managed restart', flush=True)
+            return None
+        state['attempted_boot'] = current_boot
+        state['apps_restored'] = False
+        write_state(state)
+        print('=== STARTUP', current_boot, '===', flush=True)
+        print('Desktop whitelist:', state['desktop_apps'], flush=True)
+        return coordinate(state)
 
 def claim_session():
     # Compatibility for a Fish shell which had loaded the old hook before installation.
@@ -721,17 +1178,210 @@ def startup_check():
     print("SoundID Reference running:",
           running("com.sonarworks.soundid.reference.systemwide"))
 
-mode = sys.argv[1]
-if mode == "check":
-    preflight(focus=False)
-elif mode == "prepare":
-    prepare()
-elif mode == "restore":
-    restore_apps()
-elif mode == "claim":
-    claim_session()
-elif mode == "resume":
-    resume_commands(sys.argv[2])
-elif mode == "startup-check":
-    startup_check()
+def compatibility_check():
+    # Probe the live interfaces rather than pinning software versions.
+    print('macOS:', run('/usr/bin/sw_vers', '-productVersion'), flush=True)
+    print('Zellij:', run(ZELLIJ, '--version'), flush=True)
+    print('Yabai:', run(YABAI, '--version'), flush=True)
+    inventory()
+    all_windows()
+    spaces = json.loads(run(YABAI, '-m', 'query', '--spaces'))
+    if not any(space.get('index') == 2 for space in spaces):
+        raise RuntimeError('Desktop 2 unavailable')
+    for session in sessions():
+        items = panes(session)
+        tabs = json.loads(action(session, 'list-tabs', '--json'))
+        if not isinstance(items, list) or not isinstance(tabs, list):
+            raise RuntimeError('Zellij response schema changed')
+    import plistlib
+    for app in ('Ghostty', 'Google Chrome'):
+        plist = Path('/Applications') / (app + '.app') / 'Contents/Info.plist'
+        if plist.exists():
+            print(app + ':', plistlib.loads(plist.read_bytes()).get('CFBundleShortVersionString'), flush=True)
+    print('Live compatibility probes completed', flush=True)
 
+
+def integration_test(marker):
+    import shlex
+    compatibility_check()
+    if running(CHROME):
+        profiles, windows = capture_chrome()
+        print('Live Chrome query passed; profiles:', profiles, 'window count:', len(windows), flush=True)
+    else:
+        print('Chrome not running; live Chrome query skipped', flush=True)
+    if not running(GHOST):
+        raise RuntimeError('Open Ghostty before testing the existing-instance API')
+    # Use a unique test name, never interact with a real workspace.
+    name = str(time.time_ns())[-10:] + 't'
+    if name in sessions() or (ZCACHE / name).exists():
+        raise RuntimeError('Test session already exists; refusing to touch it')
+    layout = Path(marker).with_suffix('.kdl')
+    layout.write_text('layout {\n    pane\n}\n')
+    before = sum(a['bundle'].casefold() == GHOST for a in inventory())
+    if before != 1:
+        raise RuntimeError('Expected one running Ghostty process before integration test; found ' + str(before))
+    try:
+        cmd = 'exec ' + shlex.join(['/usr/bin/env', '-u', 'ZELLIJ', '-u', 'ZELLIJ_SESSION_NAME', '-u', 'ZELLIJ_PANE_ID', ZELLIJ, 'attach', '--create', name, 'options', '--default-layout', str(layout)])
+        from threading import Event
+        chrome_waiting, workspace_connected = Event(), Event()
+        def blocked_browser():
+            chrome_waiting.set()
+            if not workspace_connected.wait(40):
+                raise RuntimeError('Zellij failed to connect while browser was blocked')
+            return True
+        def live_workspace():
+            if not chrome_waiting.wait(5):
+                raise RuntimeError('Browser worker did not start independently')
+            ghostty_new_window(shlex.join([FISH, '-lc', cmd]))
+            if not wait_for(lambda: connected(name), 25):
+                raise RuntimeError('Temporary Zellij client did not connect through Ghostty AppleScript')
+            after = sum(a['bundle'].casefold() == GHOST for a in inventory())
+            if before != after or before != 1:
+                raise RuntimeError('Single Ghostty process test failed: ' + str((before, after)))
+            if not panes(name):
+                raise RuntimeError('Temporary Zellij pane query failed')
+            workspace_connected.set()
+            return True
+        results = execute_independent({'Blocked Chrome test': blocked_browser, 'Live Zellij test': live_workspace})
+        if any(error or result is not True for result,error in results.values()):
+            raise RuntimeError('Live execution independence failed: ' + repr(results))
+        print('Real Zellij connected while simulated Chrome worker was blocked; one Ghostty process', flush=True)
+    finally:
+        if name in sessions():
+            run(ZELLIJ, 'kill-session', name)
+            if not wait_for(lambda: name not in sessions(), 10):
+                raise RuntimeError('Could not stop temporary test session: ' + name)
+        if (ZCACHE / name).exists():
+            run(ZELLIJ, 'delete-session', name)
+    run('/usr/bin/afplay', '/System/Library/Sounds/Glass.aiff')
+    run('/usr/bin/afplay', '/System/Library/Sounds/Basso.aiff')
+    run('/usr/bin/osascript', '-e', 'display notification "Both test sound commands completed" with title "Safe restart test"')
+    print('Sound and notification commands returned successfully; actual audibility and banner visibility require user confirmation', flush=True)
+    Path(marker).write_text('PASS\n')
+    print('LaunchAgent integration probes passed', flush=True)
+
+
+def main():
+    mode = sys.argv[1]
+    if mode == 'integration-test':
+        integration_test(sys.argv[2])
+        return
+    if mode == 'compatibility-check':
+        compatibility_check()
+        return
+    if mode == 'check':
+        print('Desktop whitelist:', whitelist(), flush=True)
+        compatibility_check()
+        preflight(focus=False)
+        return
+    dispatch(mode)
+
+
+def startup_failure_diagnostics():
+    # Read-only, bounded, parallel, after error signal. No new app launches.
+    from concurrent.futures import ThreadPoolExecutor
+    commands = {
+        'APPLICATIONS': ['/usr/bin/lsappinfo', 'list'],
+        'WINDOWS': [YABAI, '-m', 'query', '--windows'],
+        'SPACES': [YABAI, '-m', 'query', '--spaces'],
+        'ZELLIJ': [ZELLIJ, 'list-sessions'],
+        'POWER': ['/usr/bin/pmset', '-g', 'batt'],
+        'LID': ['/usr/sbin/ioreg', '-r', '-k', 'AppleClamshellState', '-d', '0'],
+    }
+    def collect(item):
+        label, args = item
+        try:
+            p = subprocess.run(args, capture_output=True, text=True, timeout=4)
+            print('=== FAILURE DIAGNOSTIC:', label, 'exit', p.returncode, '===\n' + p.stdout + p.stderr, flush=True)
+        except Exception as exc:
+            print('FAILURE DIAGNOSTIC:', label, str(exc), flush=True)
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        list(pool.map(collect, commands.items()))
+
+
+def supervised_restore(seconds=STARTUP_SECONDS, *, command=None, notify=signal_startup, diagnostics=startup_failure_diagnostics):
+    import signal
+    deadline = time.monotonic() + seconds
+    env = dict(os.environ, SAFE_RESTART_DEADLINE=str(deadline))
+    cmd = command or [sys.executable, str(Path(__file__).resolve()), 'restore-worker']
+    # Separate process group: only this restoration worker and its CLI children
+    # can be terminated at the deadline, never GUI apps opened by LaunchServices.
+    try:
+        initial = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        initial = {}
+    p = subprocess.Popen(cmd, env=env, start_new_session=True)
+    timed_out = False
+    try:
+        code = p.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        print('RESTORE FAILED: GLOBAL STARTUP DEADLINE REACHED; unfinished discovery terminated', flush=True)
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        code = 1
+    print('STARTUP DISCOVERY ELAPSED:', round(time.monotonic() - (deadline - seconds), 3), 'seconds', flush=True)
+    if code == 3 and not timed_out:
+        return 0  # no pending restart
+    if timed_out:
+        # Notify before any extra diagnostic probes or disk writes.
+        notify(False, [])
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            print('WARNING: worker termination not yet confirmed; state left untouched', flush=True)
+            diagnostics()
+            return 1
+        try:
+            state = json.loads(STATE.read_text())
+            if not state.get('attempted_boot') or state.get('attempted_boot') == initial.get('attempted_boot'):
+                raise RuntimeError('No newly claimed snapshot; existing state left untouched')
+            state['restore_errors'] = state.get('restore_errors', []) + ['Global 60-second startup deadline reached; see worker results and retry log']
+            state['startup_finished'] = True
+            state['apps_restored'] = False
+            write_state(state)
+        except Exception as exc:
+            print('Deadline state logging failed:', exc, flush=True)
+        diagnostics()
+        return 1
+    warnings = []
+    try:
+        warnings = json.loads(STATE.read_text()).get('restore_warnings', [])
+    except Exception as exc:
+        print('Could not read terminal restoration state:', exc, flush=True)
+    notify(code == 0, warnings)
+    if code != 0:
+        diagnostics()
+    return 0 if code == 0 else 1
+
+
+def dispatch(mode):
+    global STARTUP_DEADLINE
+    if mode == "prepare":
+        prepare()
+    elif mode == "restore":
+        sys.exit(supervised_restore())
+    elif mode == "restore-worker":
+        STARTUP_DEADLINE = float(os.environ['SAFE_RESTART_DEADLINE'])
+        result = restore_apps()
+        sys.exit(3 if result is None else (0 if result[0] else 1))
+    elif mode == "notification-test":
+        run('/usr/bin/afplay', '/System/Library/Sounds/Glass.aiff')
+        run('/usr/bin/osascript', '-e', 'display notification "Sound and notification test" with title "Safe restart test"')
+        print('Notification test commands passed; confirm audible sound and visible notification.')
+    elif mode == "inventory-check":
+        items = inventory()
+        print(json.dumps(items, indent=2))
+    elif mode == "claim":
+        claim_session()
+    elif mode == "resume":
+        resume_commands(sys.argv[2])
+    elif mode == "startup-check":
+        startup_check()
+
+
+
+if __name__ == "__main__":
+    main()

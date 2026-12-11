@@ -7,6 +7,8 @@ function safe_restart
 
     if contains -- --check $argv
         set mode check
+    else if contains -- --notification-test $argv
+        set mode notification-test
     else if contains -- --startup-check $argv
         set mode startup-check
     end
@@ -17,7 +19,8 @@ function safe_restart
 
     test "$rc" -eq 0; or return "$rc"
 
-    if test "$mode" = prepare
-        osascript -e "tell application \"System Events\" to restart"
+    if test "$mode" = prepare; and not contains -- --prepare-only $argv
+        echo "In the macOS dialog, UNCHECK Reopen windows when logging back in, then Restart."
+        /usr/bin/osascript -e 'tell application "loginwindow" to «event aevtrrst»' 
     end
 end
