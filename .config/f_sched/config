@@ -5,8 +5,8 @@ klog_bin = "klog"
 # Optional: omit to use ~/.config/f_sched/state.json
 # state_file = "~/.config/f_sched/state.json"
 
-daily_target_minutes = 240
-work_block_minutes = 50
+daily_target_minutes = 300
+work_block_minutes = 90
 break_ratio_numerator = 1
 break_ratio_denominator = 5
 lunch_minutes = 45
