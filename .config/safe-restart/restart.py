@@ -69,7 +69,79 @@ def activate_existing(app):
         'end if', "-e", 'end tell')
 
 
+
+# BEGIN Ableton Live restart safety guard
+ABLETON_INVENTORY_JS = r"""
+ObjC.import('AppKit');
+var apps = $.NSWorkspace.sharedWorkspace.runningApplications;
+var result = [];
+for (var i = 0; i < Number(apps.count); i++) {
+    var app = apps.objectAtIndex(i);
+    var bundle = '', name = '', path = '';
+    try { bundle = ObjC.unwrap(app.bundleIdentifier) || ''; } catch (e) {}
+    try { name = ObjC.unwrap(app.localizedName) || ''; } catch (e) {}
+    try { path = ObjC.unwrap(app.bundleURL.lastPathComponent) || ''; } catch (e) {}
+    result.push({bundle: bundle, name: name, path: path,
+                 pid: Number(app.processIdentifier)});
+}
+JSON.stringify(result);
+"""
+
+
+def ableton_running():
+    items = json.loads(run('/usr/bin/osascript', '-l', 'JavaScript', '-e', ABLETON_INVENTORY_JS))
+    if not isinstance(items, list) or not any(str(a.get('bundle', '')).casefold() == 'com.apple.finder' for a in items):
+        raise RuntimeError('Cannot verify Ableton Live: incomplete application inventory; restart blocked')
+    def is_live(a):
+        bundle = str(a.get('bundle', '')).casefold()
+        name = str(a.get('name', ''))
+        path = str(a.get('path', ''))
+        # Match the main application, not Ableton background helpers.
+        return bundle == 'com.ableton.live' or bool(
+            re.fullmatch(r'Ableton Live(?:\s+\d+(?:\.\d+)*)?(?:\s+(?:Intro|Lite|Standard|Suite|Beta))?(?:\.app)?', path or name, re.I)
+        )
+    return [a for a in items if is_live(a)]
+
+
+def focus_ableton(app):
+    pid = int(app['pid'])
+    # Focus an existing window, including one on another desktop, if Yabai can see it.
+    try:
+        windows = [w for w in all_windows() if w.get('pid') == pid and not w.get('is-minimized')]
+        if windows:
+            window = next((w for w in windows if w.get('has-focus')), windows[0])
+            run(YABAI, '-m', 'window', '--focus', str(window['id']))
+    except Exception as exc:
+        print('Ableton window focus fallback:', exc, flush=True)
+    # Address the running process by PID. Never launch or quit Ableton.
+    verify = ('tell application "System Events" to return unix id of first application process whose frontmost is true')
+    activate = ('tell application "System Events" to set frontmost of (first application process whose unix id is ' + str(pid) + ') to true')
+    for attempt in range(4):
+        if run('/usr/bin/osascript', '-e', verify).strip() == str(pid):
+            return
+        run('/usr/bin/osascript', '-e', activate)
+        time.sleep(0.25)
+    if run('/usr/bin/osascript', '-e', verify).strip() != str(pid):
+        raise RuntimeError('Ableton did not become the foreground application')
+
+
+def ableton_check(*, focus=False):
+    found = ableton_running()
+    if not found:
+        return
+    print('BLOCKED: Ableton Live is running: ' + ', '.join(str(a.get('name') or a.get('path') or a['bundle']) for a in found), flush=True)
+    if focus:
+        try:
+            focus_ableton(found[0])
+            print('Ableton Live focus verified', flush=True)
+        except Exception as exc:
+            print('Could not focus Ableton Live; restart remains blocked:', exc, flush=True)
+    sys.exit(1)
+# END Ableton Live restart safety guard
+
+
 def cubase_check(*, focus=False):
+    ableton_check(focus=focus)
     if re.search(r"\"Cubase(?: 14)?\"|bundleID=\"com\.steinberg\.cubase", apps(), re.I):
         print("BLOCKED: Cubase is running")
         if focus:
@@ -686,6 +758,7 @@ def signal_startup(ok, warnings=None):
 # END desktop readiness coordination
 
 def prepare():
+    ableton_check(focus=True)
     compatibility_check()
     active = preflight(focus=True)
     if len(active) > 1:
