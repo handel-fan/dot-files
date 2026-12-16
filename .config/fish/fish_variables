@@ -1,6 +1,7 @@
 # This file contains fish universal variable definitions.
 # VERSION: 3.0
 SETUVAR --export EDITOR:\x1d
+SETUVAR --export --path MANPATH:/Users/handelmac/\x2elocal/share/man\x1e
 SETUVAR --export RIP_GRAVEYARD:/Users/handelmac/\x2elocal/share/graveyard
 SETUVAR --export TODO_FILE:/Users/handelmac/todo\x2etxt
 SETUVAR --export ZATHURA_PLUGINS_DIR:/opt/homebrew/Cellar/zathura\x2dpdf\x2dpoppler/2026\x2e02\x2e03
