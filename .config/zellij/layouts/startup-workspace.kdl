@@ -18,6 +18,12 @@ layout {
         }
     }
 
+    tab name="canban" {
+        pane command="fish" {
+            args "-lc" "/Users/handelmac/.cargo/bin/canban; exec fish"
+        }
+    }
+
     tab name="scratch" {
         pane command="/opt/homebrew/bin/fish" {
             args "-c" "cd ~; exec fish -l"

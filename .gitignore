@@ -1,0 +1,5 @@
+/.config/nvim/lazy-lock.json
+/.config/desktop-automation/logs/
+/.config/skhd/workspace.lock
+/.config/skhd/skhdrc.bak.*
+/.config/safe-restart/__pycache__/

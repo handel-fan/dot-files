@@ -390,6 +390,7 @@ WORKSPACE = HOME / ".config/zellij/layouts/startup-workspace.kdl"
 WORK_COMMANDS = {
     "flowmo": "flowmo; exec fish",
     "zennotes": "zn tui --vault ~/Dropbox/notes/keep; exec fish",
+    "canban": "/Users/handelmac/.cargo/bin/canban; exec fish",
 }
 
 
@@ -1098,8 +1099,8 @@ def resume_commands(session):
     tabs = sorted(json.loads(action(session, "list-tabs", "--json")), key=lambda x: x["position"])
     names = [t["name"] for t in tabs]
     print("Restored tab order:", names, flush=True)
-    if all(name in names for name in WORK_COMMANDS) and names[:2] != list(WORK_COMMANDS):
-        raise RuntimeError("Workspace tab order differs from flowmo, zennotes")
+    if all(name in names for name in WORK_COMMANDS) and names[:len(WORK_COMMANDS)] != list(WORK_COMMANDS):
+        raise RuntimeError("Workspace tab order differs from flowmo, zennotes, canban")
 
 
 def restore_workspace(state):

@@ -21,7 +21,7 @@ fcntl.flock(lock, fcntl.LOCK_EX)
 
 target = sys.argv[1]
 
-if target not in {"flowmo", "zennotes", "scratch"}:
+if target not in {"flowmo", "zennotes", "canban", "scratch"}:
     sys.exit("Unknown workspace tab")
 
 def run(*args):
