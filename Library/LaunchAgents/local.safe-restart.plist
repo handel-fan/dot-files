@@ -11,15 +11,14 @@
 	<string>local.safe-restart</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Users/handelmac/.local/share/safe-restart/venv/bin/python</string>
-		<string>/Users/handelmac/.config/safe-restart/restart.py</string>
-		<string>restore</string>
+		<string>/opt/homebrew/bin/fish</string>
+		<string>/Users/handelmac/.config/safe-restart/host-launch.fish</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/handelmac/.local/share/safe-restart/startup-error.log</string>
+	<string>/Users/handelmac/.config/safe-restart/logs/launchd-bootstrap.stderr.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/handelmac/.local/share/safe-restart/startup.log</string>
+	<string>/Users/handelmac/.config/safe-restart/logs/launchd-bootstrap.stdout.log</string>
 </dict>
 </plist>

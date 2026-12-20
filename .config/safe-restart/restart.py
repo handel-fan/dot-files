@@ -7,6 +7,9 @@ import socket
 import msgpack
 import fcntl
 import subprocess
+import uuid
+import datetime
+import threading
 from pathlib import Path
 
 HOME = Path.home()
@@ -14,6 +17,50 @@ DATA = HOME / ".local/share/safe-restart"
 STATE = DATA / "state.json"
 STARTUP_SECONDS = 60.0
 STARTUP_DEADLINE = None
+LOG_DIR = HOME / ".config/safe-restart/logs"
+ACTIVE_LOG_ID = None
+LOG_LOCK = threading.RLock()
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+def event(message):
+    message = re.sub(r'https?://[^\s"\']+', '[URL]', str(message))
+    message = re.sub(r'(?i)(window title|"title"\s*[:=])[^,}\n]*', r'\1[redacted]', message)
+    print(f'[{utc_now()}] {message}', flush=True)
+    if ACTIVE_LOG_ID:
+        path = LOG_DIR / (ACTIVE_LOG_ID + '.log')
+        with LOG_LOCK:
+            LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(LOG_DIR, 0o700)
+            with path.open('a', encoding='utf-8') as out:
+                os.chmod(path, 0o600)
+                out.write(f'[{utc_now()}] {message}\n')
+                out.flush()
+                os.fsync(out.fileno())
+
+def begin_run(run_id=None):
+    global ACTIVE_LOG_ID
+    ACTIVE_LOG_ID = run_id or (datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S') + 'Z-' + uuid.uuid4().hex[:8])
+    LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(LOG_DIR, 0o700)
+    event('RUN ' + ACTIVE_LOG_ID)
+
+def finish_run():
+    if not ACTIVE_LOG_ID:
+        return
+    event('CYCLE COMPLETE')
+    records = []
+    for path in LOG_DIR.glob('????????T??????Z-????????.log'):
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+            if 'RUN ' + path.stem in text and 'CYCLE COMPLETE' in text:
+                records.append(path)
+        except OSError:
+            continue
+    records.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in records[3:]:
+        old.unlink(missing_ok=True)
 
 class StartupDeadline(RuntimeError):
     pass
@@ -638,22 +685,26 @@ def ready_app(bundle):
 def launch_allowed_app(bundle):
     # Native login items can race explicit open requests. Recheck actual readiness.
     deadline = time.monotonic() + min(60, remaining())
-    next_launch = 0.0
+    launch_requested = False
     last = 'not observed'
     while time.monotonic() < deadline:
         try:
             if ready_app(bundle):
                 print('Application ready:', bundle, flush=True)
                 return True
-            if not running(bundle) and time.monotonic() >= next_launch:
-                next_launch = time.monotonic() + 5
-                print('Launching whitelisted app:', bundle, flush=True)
-                run('/usr/bin/open', '-g', '-b', bundle)
+            if not running(bundle) and not launch_requested:
+                launch_requested = True
+                event('APP LAUNCH REQUEST: ' + bundle)
+                try:
+                    run('/usr/bin/open', '-g', '-b', bundle)
+                except Exception as exc:
+                    event('APP LAUNCH COMMAND ERROR: ' + bundle + ': ' + str(exc))
             last = 'application not yet finished launching'
         except Exception as exc:
             last = str(exc)
             retry_note(bundle, exc)
         poll_sleep(1)
+    event('APP READINESS TIMEOUT: ' + bundle + '; last observation: ' + last)
     raise RuntimeError('Application not ready: ' + bundle + '; last observation: ' + last)
 
 
@@ -738,23 +789,24 @@ def focus_workspace(state):
 
 
 def signal_startup(ok, warnings=None):
-    sound = 'Glass' if ok else 'Basso'
+    sound = 'Glass' if ok else None
     title = ('Startup ready with warnings' if warnings else 'Startup complete') if ok else 'Startup finished with errors'
-    message = ('OK - Workspace ready; Chrome contents unverified. See startup.log.' if warnings else 'OK - Workspace ready') if ok else 'Startup finished; see startup.log for incomplete checks.'
+    message = ('OK - Workspace ready; Chrome contents not fully verified. See the safe restart log.' if warnings else 'OK - Workspace ready') if ok else 'Startup checks remain incomplete; see the safe restart log.'
     print('SIGNAL:', title, flush=True)
     from concurrent.futures import ThreadPoolExecutor
-    commands = [('/usr/bin/afplay', '/System/Library/Sounds/' + sound + '.aiff'),
+    commands = ([('/usr/bin/afplay', '/System/Library/Sounds/' + sound + '.aiff')] if sound else []) + [
                 ('/usr/bin/osascript', '-e', 'display notification ' + json.dumps(message) + ' with title ' + json.dumps(title))]
     def emit(args):
         try:
             p = subprocess.run(args, capture_output=True, text=True, timeout=4)
             if p.returncode:
                 raise RuntimeError(p.stderr.strip() or p.stdout.strip())
-            print('Signal command succeeded:', args[0], flush=True)
+            event('NOTIFICATION COMMAND SUCCEEDED: ' + args[0])
         except Exception as exc:
-            print('Completion signal unavailable:', args[0], exc, flush=True)
+            event('NOTIFICATION COMMAND FAILED: ' + args[0] + ': ' + str(exc))
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(emit, commands))
+    event('Notification command results do not verify that a banner was visible')
 
 # END desktop readiness coordination
 
@@ -795,7 +847,8 @@ def prepare():
         normalized, _ = normalize_layout_text(layout)
         restore_shell_tabs(normalized, shell_cwds.get(session, {}))
 
-    state = {"schema": SCHEMA, "prepared": False, "boot": current_boot, "chrome": True,
+    run_id = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S') + 'Z-' + uuid.uuid4().hex[:8]
+    state = {"schema": SCHEMA, "run_id": run_id, "prepared": False, "boot": current_boot, "chrome": True,
              "chrome_profiles": profiles, "chrome_window_signatures": chrome_windows,
              "ghostty": ghostty,
              "sessions": active, "apps_restored": False,
@@ -804,6 +857,8 @@ def prepare():
     choose_restart_names(state)
     write_state(state)
     print("Saved restart state:", state, flush=True)
+    begin_run(run_id)
+    event('PREPARATION SNAPSHOT SAVED')
     # Gracefully stop Chrome and its running shims for Chrome session capture.
     # All other apps are handled by macOS shutdown; never quit unknown utilities.
     quit_matching(is_chrome_app, 'Chrome web app')
@@ -818,6 +873,7 @@ def prepare():
         raise RuntimeError('Apps relaunched during preparation; restart blocked: ' + ', '.join(remaining))
     state["prepared"] = True
     write_state(state)
+    event('PREPARATION COMPLETE; awaiting native restart confirmation')
     print("READY TO RESTART - uncheck Reopen windows when logging back in in the native restart dialog", flush=True)
 
 
@@ -1056,19 +1112,9 @@ def launch_workspace(session, shell_cwds=None):
     except Exception as exc:
         print('Single-instance Ghostty launch failed:', exc, flush=True)
     ready = wait_for(lambda: connected(session), 12)
-    if not ready and not already_running and running(GHOST):
-        try:
-            ghostty_new_window(shlex.join([FISH, '-lc', cmd]))
-        except Exception as exc:
-            print('Existing-instance retry failed:', exc, flush=True)
-        ready = wait_for(lambda: connected(session), 12)
     if not ready:
-        # Last resort: the previously working launch path. Availability beats duplication.
-        warnings.append('Single-instance Ghostty launch unverified; using dedicated instance')
-        print(warnings[-1], flush=True)
-        run('/usr/bin/open', '-na', 'Ghostty', '--args', '-e', FISH, '-lc', cmd)
-        if not wait_for(lambda: connected(session), 60):
-            raise RuntimeError('Zellij did not acquire a client: ' + session)
+        event('WORKSPACE READINESS TIMEOUT: ' + session + '; launch request was not repeated')
+        raise RuntimeError('Zellij did not acquire a client: ' + session)
     print('Zellij client verified:', session, flush=True)
     return warnings
 
@@ -1123,6 +1169,7 @@ def restore_workspace(state):
             expected = state.get('expected_tabs', {}).get(session)
             if expected is not None:
                 verify_tabs(session, expected)
+                event('ZELLIJ TABS VERIFIED: ' + session)
             elif not set(WORK_COMMANDS) <= set(action(session, 'query-tab-names').splitlines()):
                 raise RuntimeError('New workspace missing mandatory tabs')
             state['sessions'].remove(session)
@@ -1172,6 +1219,7 @@ def coordinate(state):
     state['chrome_ready'] = bool(chrome and chrome['ready'])
     state['chrome_verified'] = bool(chrome and chrome['exact'] is True)
     state['chrome_exact_verified'] = chrome['exact'] if chrome else False
+    event('CHROME VERIFICATION: ready=' + str(state['chrome_ready']) + '; exact=' + str(state['chrome_verified']))
     if chrome and chrome.get('warning'):
         (warnings if chrome['ready'] else errors).append(chrome['warning'])
     if not state['chrome_ready'] and not any(e.startswith('Chrome') for e in errors):
@@ -1188,6 +1236,7 @@ def coordinate(state):
             errors.append('Expected one Ghostty process and connected Zellij clients')
     except Exception as exc:
         errors.append('Final workspace verification: ' + str(exc))
+    print('CHECK DONE: Final workspace connection', flush=True)
     print('CHECK: Desktop settling; remaining:', round(remaining(), 1), flush=True)
     try:
         stable_desktop(state)
@@ -1195,6 +1244,7 @@ def coordinate(state):
     except Exception as exc:
         state['desktop_verified'] = False
         errors.append('Desktop settling: ' + str(exc))
+    print('CHECK DONE: Desktop settling', flush=True)
     print('CHECK: Final Ghostty focus; remaining:', round(remaining(), 1), flush=True)
     try:
         focus_workspace(state)
@@ -1202,15 +1252,19 @@ def coordinate(state):
     except Exception as exc:
         state['focus_verified'] = False
         errors.append('Ghostty focus: ' + str(exc))
+    print('CHECK DONE: Final Ghostty focus', flush=True)
     state['restore_errors'] = errors
     state['restore_warnings'] = warnings
     state['apps_restored'] = not errors
     state['startup_finished'] = True
     write_state(state)
+    event('RESTORE RESULT: ' + ('success' if not errors else 'partial; errors=' + str(len(errors))))
     for item in errors:
         print('RESTORE FAILED:', item, flush=True)
     for item in warnings:
         print('RESTORE WARNING:', item, flush=True)
+    if state.get('focus_verified'):
+        event('DESKTOP FOCUS VERIFIED')
     return not errors, warnings
 
 
@@ -1225,11 +1279,14 @@ def restore_apps():
             return None
         current_boot = boot()
         if not state.get('prepared') or state['boot'] == current_boot or state.get('attempted_boot'):
-            print('No pending managed restart', flush=True)
+            print('No pending managed restart; restore skipped', flush=True)
             return None
         state['attempted_boot'] = current_boot
         state['apps_restored'] = False
         write_state(state)
+        begin_run(state.get('run_id'))
+        event('BOOT COMPARISON: saved=' + state['boot'] + '; current=' + current_boot + '; different=true')
+        event('LOGIN ENTRY; snapshot eligible; claim persisted')
         print('=== STARTUP', current_boot, '===', flush=True)
         print('Desktop whitelist:', state['desktop_apps'], flush=True)
         return coordinate(state)
@@ -1366,9 +1423,9 @@ def startup_failure_diagnostics():
         label, args = item
         try:
             p = subprocess.run(args, capture_output=True, text=True, timeout=4)
-            print('=== FAILURE DIAGNOSTIC:', label, 'exit', p.returncode, '===\n' + p.stdout + p.stderr, flush=True)
+            event('DIAGNOSTIC ' + label + ' exit=' + str(p.returncode) + ' output=' + (p.stdout + p.stderr)[:3000])
         except Exception as exc:
-            print('FAILURE DIAGNOSTIC:', label, str(exc), flush=True)
+            event('DIAGNOSTIC ' + label + ' failed: ' + str(exc))
     with ThreadPoolExecutor(max_workers=len(commands)) as pool:
         list(pool.map(collect, commands.items()))
 
@@ -1384,41 +1441,78 @@ def supervised_restore(seconds=STARTUP_SECONDS, *, command=None, notify=signal_s
         initial = json.loads(STATE.read_text())
     except (OSError, ValueError):
         initial = {}
-    p = subprocess.Popen(cmd, env=env, start_new_session=True)
+    started = time.monotonic()
+    p = subprocess.Popen(cmd, env=env, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    captured = []
+    claimed_run = [False]
+    def drain_worker():
+        for line in p.stdout:
+            line = line.rstrip('\n')
+            if ' RUN ' in line:
+                run_id = line.split(' RUN ', 1)[1].strip()
+                if re.fullmatch(r'\d{8}T\d{6}Z-[0-9a-f]{8}', run_id):
+                    global ACTIVE_LOG_ID
+                    ACTIVE_LOG_ID = run_id
+                    claimed_run[0] = True
+            captured.append(line)
+            if len(captured) > 4000:
+                del captured[:1000]
+            if ACTIVE_LOG_ID and ' RUN ' not in line:
+                event('WORKER: ' + line[:2000])
+            else:
+                print(line, flush=True)
+    reader = threading.Thread(target=drain_worker, daemon=True)
+    reader.start()
     timed_out = False
     try:
         code = p.wait(timeout=max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         timed_out = True
-        print('RESTORE FAILED: GLOBAL STARTUP DEADLINE REACHED; unfinished discovery terminated', flush=True)
+        elapsed = round(time.monotonic() - started, 3)
+        checks = [line for line in captured if line.startswith('CHECK DONE:')]
+        expected_workers = {'Ghostty/Zellij', 'Chrome'}
+        if initial.get('desktop_apps'):
+            expected_workers.update(app_plan(initial))
+        completed_workers = set()
+        for line in captured:
+            if line.startswith(('END:', 'FAILED:')):
+                completed_workers.add(line.split(':', 1)[1].strip())
+        outstanding = sorted(expected_workers - completed_workers)
+        expected_checks = ['Final workspace connection', 'Desktop settling', 'Final Ghostty focus']
+        done_checks = {line.split(':', 1)[1].strip() for line in checks}
+        outstanding.extend(name for name in expected_checks if name not in done_checks)
+        last = next((line for line in reversed(captured) if line.strip()), 'No worker output observed')
+        completed = ' | '.join(checks) if checks else 'none'
+        event(f'TIMEOUT: elapsed={elapsed}s; completed_checks={len(checks)}; completed={completed}; outstanding={", ".join(outstanding) or "none"}; last_observation={last[:1000]}')
         try:
             os.killpg(p.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         code = 1
-    print('STARTUP DISCOVERY ELAPSED:', round(time.monotonic() - (deadline - seconds), 3), 'seconds', flush=True)
+    event('STARTUP DISCOVERY ELAPSED: ' + str(round(time.monotonic() - (deadline - seconds), 3)) + ' seconds; exit status=' + str(code))
     if code == 3 and not timed_out:
         return 0  # no pending restart
     if timed_out:
-        # Notify before any extra diagnostic probes or disk writes.
-        notify(False, [])
+        # A timeout is reported neutrally; it is not a completed failure notification.
         try:
             p.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            print('WARNING: worker termination not yet confirmed; state left untouched', flush=True)
-            diagnostics()
+            event('TIMEOUT: worker termination not yet confirmed; state left untouched')
             return 1
         try:
             state = json.loads(STATE.read_text())
             if not state.get('attempted_boot') or state.get('attempted_boot') == initial.get('attempted_boot'):
                 raise RuntimeError('No newly claimed snapshot; existing state left untouched')
-            state['restore_errors'] = state.get('restore_errors', []) + ['Global 60-second startup deadline reached; see worker results and retry log']
+            state['restore_errors'] = state.get('restore_errors', []) + ['Startup verification timed out after 60 seconds; see managed restart log']
             state['startup_finished'] = True
             state['apps_restored'] = False
             write_state(state)
         except Exception as exc:
             print('Deadline state logging failed:', exc, flush=True)
-        diagnostics()
+        event('TIMEOUT REPORT: startup verification did not finish within 60 seconds; no completion notification sent')
+        reader.join(timeout=2)
+        if claimed_run[0]:
+            finish_run()
         return 1
     warnings = []
     try:
@@ -1428,6 +1522,8 @@ def supervised_restore(seconds=STARTUP_SECONDS, *, command=None, notify=signal_s
     notify(code == 0, warnings)
     if code != 0:
         diagnostics()
+    if code != 3 and claimed_run[0]:
+        finish_run()
     return 0 if code == 0 else 1
 
 

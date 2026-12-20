@@ -24,3 +24,4 @@
 /github-copilot/auth.db*
 
 /github-copilot/apps.json
+/safe-restart/logs/

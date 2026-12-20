@@ -1,8 +1,6 @@
 function safe_restart
     set -l python "$HOME/.local/share/safe-restart/venv/bin/python"
     set -l script "$HOME/.config/safe-restart/restart.py"
-    set -l log "$HOME/.local/share/safe-restart/restart.log"
-
     set -l mode prepare
 
     if contains -- --check $argv
@@ -13,6 +11,12 @@ function safe_restart
         set mode startup-check
     end
 
+    set -l stamp (date -u +%Y%m%dT%H%M%SZ)
+    set -l log "$HOME/.config/safe-restart/logs/manual-$mode-$stamp.log"
+
+    umask 077
+    mkdir -p (dirname $log)
+    chmod 700 (dirname $log)
     "$python" "$script" "$mode" 2>&1 | tee "$log"
     set -l rc $pipestatus[1]
     pbcopy < "$log"
