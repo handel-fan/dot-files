@@ -8,8 +8,8 @@ set -l out $cfg/safe-restart/logs/host-postboot-$stamp.txt
 umask 077
 mkdir -p $cfg/safe-restart/logs
 chmod 700 $cfg/safe-restart/logs
-function say
-    echo "[(date -u +%Y-%m-%dT%H:%M:%SZ)] $argv" | tee -a $out
+function say --inherit-variable out
+    echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $argv" | tee -a $out
 end
 say 'Safe restart postboot investigation; read-only'
 say 'LaunchAgent status:'
@@ -37,7 +37,7 @@ say 'Legacy startup log tails:'
 for f in startup.log startup-error.log restart.log
     if test -f $data/$f
         say "--- $f ---"
-        tail -n 80 $data/$f | /usr/bin/perl -pe 's{https?://[^\s" ]+}{[URL]}g; s{(?i)(title\s*=\s*|"title"\s*:\s*)[^,}\n]*}{$1[redacted]}g' | tee -a $out
+        tail -n 80 $data/$f | /usr/bin/perl -pe 's{https?://[^\s" ]+}{[URL]}g; s~(?i)(title\s*=\s*|"title"\s*:\s*)[^,}\n]*~${1}[redacted]~g' | tee -a $out
     end
 end
 say 'Current managed restart source history:'
