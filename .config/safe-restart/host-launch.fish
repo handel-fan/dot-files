@@ -14,7 +14,7 @@ function stamp
     date -u '+%Y-%m-%dT%H:%M:%SZ'
 end
 set -l runid (sed -n 's/.*"run_id": "\([^"]*\)".*/\1/p' $data/state.json 2>/dev/null)
-set -l prepared (sed -En 's/ *"prepared": *\(true\|false\).*/\1/p' $data/state.json 2>/dev/null)
+set -l prepared (/usr/bin/plutil -extract prepared raw -o - $data/state.json 2>/dev/null)
 set -l savedboot (sed -n 's/ *"boot": "\([^"]*\)".*/\1/p' $data/state.json 2>/dev/null)
 set -l attempted (sed -n 's/ *"attempted_boot": "\([^"]*\)".*/\1/p' $data/state.json 2>/dev/null)
 set -l currentboot (/usr/sbin/sysctl -n kern.bootsessionuuid 2>/dev/null)
