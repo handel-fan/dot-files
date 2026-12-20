@@ -1,0 +1,6 @@
+# Vaults and servers zn knows. `zn connect`, `zn vault add` and `zn use` edit it.
+default = "keep"
+
+[[vault]]
+  name = "keep"
+  root = "/Users/handelmac/Dropbox/notes/keep"

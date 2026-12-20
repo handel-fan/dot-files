@@ -1,0 +1,139 @@
+config_version = 1
+
+[appearance]
+  content_align = "center"
+  dark_sidebar = true
+  note_cover_placement = "scroll"
+  pdf_export_font_size = 0
+  pdf_export_use_theme = false
+  show_sidebar_chevrons = true
+  show_status_bar = true
+  show_window_title_bar = true
+  theme_family = "github"
+  theme_id = "github-dark"
+  theme_mode = "dark"
+  unified_sidebar = true
+
+[editor]
+  auto_pair_quotes_in_prose = false
+  auto_pairs = true
+  completed_task_style = "none"
+  default_view_mode = "edit"
+  detect_code_languages = true
+  editor_max_width = 920
+  external_application_schemes = []
+  font_size = 16
+  harper_dialect = "american"
+  harper_enabled = false
+  hide_builtin_templates = false
+  ignored_keys = []
+  keep_view_mode_across_notes = false
+  line_height = 1.7
+  line_number_mode = "relative"
+  line_number_position = "text"
+  link_popover_on_hover = true
+  list_indent_guides = true
+  live_preview = true
+  loose_math_delimiters = false
+  markdown_snippets = true
+  math_font_scale = 100
+  math_renderer = "katex"
+  pdf_embed_in_edit_mode = "compact"
+  persist_undo_history = false
+  preview_max_width = 920
+  preview_smooth_scroll = true
+  render_tables = true
+  scroll_off = 0
+  show_heading_level_labels = false
+  sync_title_heading_on_rename = true
+  tab_size = 4
+  tabs_enabled = true
+  text_replacements_enabled = true
+  time_format = "12h"
+  typst_tag_preambles = false
+  word_wrap = true
+  wrap_tabs = false
+
+[folder_labels]
+
+[heading_styles]
+
+[kanban_column_colors]
+
+[kanban_column_titles]
+
+[kanban_wip_limits]
+
+[keymaps]
+  [keymaps.commands]
+
+[mcp]
+  review_agent_edits = true
+
+[overrides]
+
+[privacy]
+  usage_count = true
+
+[saved_filters]
+
+[search]
+  backend = "auto"
+  fzf_path = ""
+  ripgrep_path = ""
+  tagged_blocks = true
+
+[text_replacements]
+  "->" = "→"
+
+[tweaks]
+
+[typography]
+  color_headings = false
+  indent_sections = false
+  interface_font = ""
+  mono_font = ""
+  section_indent_width = 3
+  text_font = ""
+
+[view]
+  asset_sort_order = "name-asc"
+  atlas_enabled = true
+  auto_calendar_panel = true
+  auto_reveal = false
+  calendar_show_week_numbers = true
+  calendar_week_start = "monday"
+  gallery_include_subfolders = false
+  gallery_sort = "updated"
+  group_by_kind = true
+  hidden_workflow_presets = []
+  hide_empty_tasks = true
+  kanban_card_sort = "manual"
+  kanban_folder_root = ""
+  kanban_group_by = "status"
+  kanban_lanes = "none"
+  kanban_statuses = []
+  keep_panels_across_notes = true
+  nested_tags = true
+  note_sort_order = "created-desc"
+  quick_note_date_title = false
+  quick_note_title_prefix = "Quick Note"
+  show_archived_tasks = false
+  task_reminder_time = "09:00"
+  task_reminders = true
+  tasks_list_order = "note"
+  tasks_view_mode = "kanban"
+  timeline_range = "two-weeks"
+  view_settings_scope = "global"
+  workflow_event_triggers = true
+  workflows_enabled = false
+
+[vim]
+  block_ime_in_normal_mode = true
+  enabled = true
+  insert_escape = ""
+  which_key_hint_mode = "timed"
+  which_key_hint_timeout_ms = 900
+  which_key_hints = true
+  wrapped_line_motions = "logical"
+  yank_to_clipboard = true

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+args=(
+    --rm
+    -it
+    --init
+    --user 0:0
+    --cap-drop ALL
+    --cap-add CHOWN
+    --cap-add DAC_OVERRIDE
+    --cap-add FOWNER
+    --cap-add FSETID
+    --cap-add SETUID
+    --cap-add SETGID
+    --security-opt no-new-privileges
+    --mount type=volume,src=codex-docker-state,dst=/home/node/.codex
+)
+
+if [[ "${1:-}" == "--login" ]]; then
+    exec docker run "${args[@]}" codex-local login --device-auth
+fi
+
+if [[ $# -eq 0 ]]; then
+    echo "Usage: codex-docker DIRECTORY..."
+    exit 1
+fi
+
+i=0
+workdir=""
+
+for dir in "$@"; do
+    src="$(cd -- "$dir" && pwd -P)"
+    i=$((i + 1))
+    dst="/workspace/$i-$(basename "$src")"
+
+    args+=(
+        --mount
+        "type=bind,src=$src,dst=$dst,bind-recursive=disabled"
+    )
+
+    if [[ -z "$workdir" ]]; then
+        workdir="$dst"
+    fi
+done
+
+exec docker run "${args[@]}" \
+    --workdir "$workdir" \
+    codex-local \
+    --sandbox danger-full-access \
+    --ask-for-approval never

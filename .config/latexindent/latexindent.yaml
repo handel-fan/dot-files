@@ -1,0 +1,4 @@
+# ~/.latexindent.yaml
+modifyLineBreaks:
+  textWrapOptions:
+    columns: 80

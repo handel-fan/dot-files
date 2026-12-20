@@ -1,0 +1,20 @@
+sw_volume: 100
+audio_device_state:1:CoreAudio
+state: pause
+current: 0
+time: 120.46900000000001
+random: 0
+repeat: 0
+single: 0
+consume: 0
+crossfade: 0
+mixrampdb: 0
+mixrampdelay: -1
+lastloadedplaylist: asmr
+playlist_begin
+0:asmr/3_Hours_ASMR_extra_Soft_Sensitive_Slow_for_Headache_Relief_-_Deep_Sleep_White_Noise.mp3
+1:asmr/ASMR_3_hours_deep_Ear_to_Ear_Whispering_gentle_Mic_Scratching_-_Rain.mp3
+2:asmr/ASMR_3_hours_most_Sensitive_Slow_Ear_Attention_for_Deep_Sleep_-_Whispering_Ear_to_Ear.mp3
+3:asmr/ASMR_3_hours_Ocean_Sounds_-_slow_towel_no_talking_blue_yeti.mp3
+4:asmr/ASMR_soft_whispering_stormy_fluffy_mic_sounds_-_white_noise_blue_yeti.mp3
+playlist_end

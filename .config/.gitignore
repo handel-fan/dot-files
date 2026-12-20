@@ -1,0 +1,26 @@
+
+# Local state, credentials and external plugins
+/iterm2/
+/leechblock-ng/
+/mc/
+/gh/hosts.yml
+/rclone/rclone.conf
+/eddie/default.profile
+/phone_alert/pushover.json
+/f_sched/notifications/*/pushover.json
+/f_sched/**/*.lock
+/nvim/lazy-lock.json
+/cmus/cache
+/mpd/database
+/xnviewmp/Thumb.db
+/xnviewmp/XnView.db
+/containers/**/*.lock
+/containers/**/*.ign
+/ranger/plugins/__pycache__/
+/ranger/plugins/ranger-fzf-filter/
+/ranger/plugins/ranger_devicons/
+/ranger/plugins/zoxide/
+
+/github-copilot/auth.db*
+
+/github-copilot/apps.json

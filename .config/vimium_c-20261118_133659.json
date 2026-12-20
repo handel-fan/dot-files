@@ -1,0 +1,23 @@
+{
+	"name": "Vimium C",
+	"@time": "11/18/2026, 1:36:59 PM",
+	"time": 1795027019535,
+	"environment": {
+		"extension": "2.13.1",
+		"platform": "mac",
+		"chromium": 157
+	},
+	"exclusionRules": [
+		{
+			"passKeys": "",
+			"pattern": ":https://mail.google.com/"
+		},
+		{
+			"passKeys": "",
+			"pattern": ":https://neetcode.io/problems"
+		}
+	],
+	"keyLayout": 2,
+	"smoothScroll": false,
+	"vimSync": true
+}
