@@ -188,3 +188,16 @@ function edit_flowmo
     hh
     nvim flowmodoro_scheduler/src/main.rs
 end
+
+function edit_resume
+    cd /Users/handelmac/handelmac_house/resume
+    nvim resume.tex
+end
+
+function cd_phoenix_fire
+    cd "$HOME/Music/Cubase Projects/phoenix_fire"
+end
+
+function cd_config
+    cd ~/.config/
+end

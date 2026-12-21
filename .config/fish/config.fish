@@ -1,6 +1,8 @@
 # Load shared paths and environment variables first.
 source "$HOME/.config/fish/env.fish"
 
+set -gx XDG_CONFIG_HOME "$HOME/.config"
+
 # Homebrew environment.
 eval "$(/opt/homebrew/bin/brew shellenv)"
 

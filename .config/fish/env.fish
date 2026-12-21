@@ -14,3 +14,5 @@ set -gx ZATHURA_PLUGINS_DIR \
 
 set -gx HOUSE_DIR "$HOME/handelmac_house"
 set -gx NOTES_DIR "$HOME/notes"
+
+fish_add_path --global "$HOME/go/bin"
